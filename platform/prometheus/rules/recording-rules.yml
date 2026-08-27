@@ -1,0 +1,71 @@
+# =============================================================================
+# Recording rules — RED method (per service) & USE method (per host)
+# =============================================================================
+#
+# RED metrics here are computed from `traces_spanmetrics_*`, which the OTel
+# Collector's `spanmetrics` connector derives from 100% of spans BEFORE tail
+# sampling (see platform/otel-collector/otel-collector-config.yaml). This is
+# what makes these numbers trustworthy even though we only keep a sample of
+# the underlying traces in Tempo.
+#
+# NOTE on labels: OTel resource/span attributes are translated to Prometheus
+# label names by replacing "." with "_" (e.g. `service.name` -> `service_name`,
+# `http.status_code` -> `http_status_code`). Span status is exposed as the
+# string enum `status_code` with values like `STATUS_CODE_OK` / `STATUS_CODE_ERROR`.
+# =============================================================================
+groups:
+  - name: red-method.rules
+    interval: 30s
+    rules:
+      - record: service:requests:rate5m
+        expr: sum by (service_name) (rate(traces_spanmetrics_calls_total[5m]))
+
+      - record: service:requests:rate5m:by_route
+        expr: sum by (service_name, http_route) (rate(traces_spanmetrics_calls_total[5m]))
+
+      - record: service:errors:rate5m
+        expr: sum by (service_name) (rate(traces_spanmetrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]))
+
+      - record: service:error_ratio:rate5m
+        expr: >
+          sum by (service_name) (rate(traces_spanmetrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]))
+          /
+          sum by (service_name) (rate(traces_spanmetrics_calls_total[5m]))
+
+      - record: service:latency:p50:5m
+        expr: histogram_quantile(0.50, sum by (service_name, le) (rate(traces_spanmetrics_duration_seconds_bucket[5m])))
+
+      - record: service:latency:p90:5m
+        expr: histogram_quantile(0.90, sum by (service_name, le) (rate(traces_spanmetrics_duration_seconds_bucket[5m])))
+
+      - record: service:latency:p95:5m
+        expr: histogram_quantile(0.95, sum by (service_name, le) (rate(traces_spanmetrics_duration_seconds_bucket[5m])))
+
+      - record: service:latency:p99:5m
+        expr: histogram_quantile(0.99, sum by (service_name, le) (rate(traces_spanmetrics_duration_seconds_bucket[5m])))
+
+  - name: use-method.rules
+    interval: 30s
+    rules:
+      # Utilization
+      - record: instance:cpu_utilization:ratio
+        expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))
+
+      - record: instance:memory_utilization:ratio
+        expr: 1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+
+      - record: instance:disk_utilization:ratio
+        expr: >
+          1 - (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            /
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          )
+
+      # Saturation
+      - record: instance:load1_per_cpu:ratio
+        expr: node_load1 / count by (instance) (node_cpu_seconds_total{mode="idle"})
+
+      # Errors (network)
+      - record: instance:network_errors:rate5m
+        expr: sum by (instance) (rate(node_network_receive_errs_total[5m]) + rate(node_network_transmit_errs_total[5m]))

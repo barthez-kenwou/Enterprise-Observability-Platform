@@ -1,0 +1,83 @@
+{
+  "title": "SLO Overview",
+  "uid": "slo-overview",
+  "tags": ["platform", "slo", "sre"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-6h", "to": "now" },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Error budget remaining (30d window, 99.9% SLO) — api-gateway",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 25 },
+              { "color": "green", "value": 50 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "100 * (1 - (slo:api_gateway_errors:ratio_rate1h / 0.001))",
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Fast-burn window (5m vs 1h) — threshold 14.4x",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
+      "targets": [
+        { "expr": "slo:api_gateway_errors:ratio_rate5m", "legendFormat": "5m error ratio", "datasource": { "type": "prometheus", "uid": "prometheus" } },
+        { "expr": "slo:api_gateway_errors:ratio_rate1h", "legendFormat": "1h error ratio", "datasource": { "type": "prometheus", "uid": "prometheus" } },
+        { "expr": "14.4 * 0.001", "legendFormat": "fast-burn threshold", "datasource": { "type": "prometheus", "uid": "prometheus" } }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Slow-burn window (30m vs 6h) — threshold 6x",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
+      "targets": [
+        { "expr": "slo:api_gateway_errors:ratio_rate30m", "legendFormat": "30m error ratio", "datasource": { "type": "prometheus", "uid": "prometheus" } },
+        { "expr": "slo:api_gateway_errors:ratio_rate6h", "legendFormat": "6h error ratio", "datasource": { "type": "prometheus", "uid": "prometheus" } },
+        { "expr": "6 * 0.001", "legendFormat": "slow-burn threshold", "datasource": { "type": "prometheus", "uid": "prometheus" } }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Active SLO alerts",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "ALERTS{slo=\"availability\", alertstate=\"firing\"}",
+          "format": "table",
+          "instant": true,
+          "datasource": { "type": "prometheus", "uid": "prometheus" }
+        }
+      ]
+    }
+  ]
+}

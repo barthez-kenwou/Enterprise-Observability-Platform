@@ -1,0 +1,220 @@
+# =============================================================================
+# OpenTelemetry Collector — Platform Ingestion Layer
+# =============================================================================
+#
+# This is the single point of entry for ALL telemetry produced by every
+# instrumented service in the platform. No application talks to Prometheus,
+# Loki, or Tempo directly — everything goes through OTLP into this Collector.
+# That is a deliberate architectural decision (see /ARCHITECTURE.md, section
+# "OpenTelemetry as an abstraction layer"): it means we can swap or add a
+# backend (e.g. move from Tempo to a SaaS APM) without touching a single
+# line of application code.
+#
+# Design highlights (see /ARCHITECTURE.md for the full rationale):
+#
+#   1. Traces are tail-sampled (keep 100% of errors, 100% of slow requests,
+#      10% of the rest) so we don't pay to store every boring trace.
+#
+#   2. RED metrics (Rate / Errors / Duration) are computed by the
+#      `spanmetrics` connector from the FULL, pre-sampling span stream
+#      (see the `traces/metrics` pipeline below), not from whatever survives
+#      tail sampling. If we computed RED metrics after sampling, our own
+#      request-rate and latency dashboards would be lying to us — sampling
+#      is for trace *storage* cost control, not for metrics accuracy.
+#
+#   3. A redaction processor strips known-sensitive attributes (auth
+#      headers, credentials) before anything is exported, in every signal.
+#
+# Pipelines defined in `service.pipelines` below:
+#   - traces/sampling  : full stream -> tail_sampling -> Tempo   (storage)
+#   - traces/metrics   : full stream -> spanmetrics connector    (RED metrics)
+#   - metrics/spanmetrics : spanmetrics connector -> Prometheus  (RED metrics)
+#   - metrics/app      : app-emitted OTLP metrics -> Prometheus  (business KPIs)
+#   - logs             : full stream -> Loki (native OTLP ingestion)
+# =============================================================================
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins:
+            - "http://localhost:*"
+
+processors:
+  # Always the first processor in every pipeline: protects the Collector
+  # itself from OOMing if a service starts misbehaving and floods us.
+  memory_limiter:
+    check_interval: 2s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Standard batching to reduce the number of outbound network calls.
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+
+  # Tags every signal with the environment it came from. In a multi-env
+  # setup (Phase 2+) this would be templated per docker-compose/K8s overlay.
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: "lab"
+        action: upsert
+
+  # DevSecOps guardrail: never let secrets leak into traces or logs, no
+  # matter what an application developer accidentally logs or tags.
+  # This runs on both the traces and logs pipelines.
+  attributes/redact:
+    actions:
+      - key: http.request.header.authorization
+        action: delete
+      - key: http.request.header.cookie
+        action: delete
+      - key: db.statement.params.password
+        action: delete
+      - key: enduser.id
+        action: delete
+
+  # Tail sampling: the decision to keep or drop a trace is made only after
+  # ALL of its spans have arrived, so it can look at the *outcome* of the
+  # whole request (did it error? was it slow?) instead of guessing upfront.
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 100000
+    expected_new_traces_per_sec: 200
+    policies:
+      # Rule 1: never lose an error. Debugging failures is the #1 reason
+      # anyone opens a trace viewer.
+      - name: keep-all-errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      # Rule 2: never lose a slow request. This is what our flagship
+      # incident demo (demo-scenarios/incident-01) relies on.
+      - name: keep-all-slow-traces
+        type: latency
+        latency:
+          threshold_ms: 500
+      # Rule 3: everything else (fast, successful requests) is sampled at
+      # 10% — enough to eyeball "normal" traffic without paying to store
+      # every single healthy request.
+      - name: baseline-sample
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 10
+
+connectors:
+  # Derives Rate/Error/Duration metrics directly from spans, BEFORE tail
+  # sampling drops anything (see the `traces/metrics` pipeline). Namespaced
+  # as `traces.spanmetrics` because Grafana's own Tempo <-> Prometheus
+  # correlation examples assume the `traces_spanmetrics_*` metric prefix.
+  spanmetrics:
+    namespace: traces.spanmetrics
+    histogram:
+      unit: s
+      explicit:
+        buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s]
+    dimensions:
+      - name: http.method
+        default: GET
+      - name: http.status_code
+      - name: http.route
+    exemplars:
+      enabled: true
+    aggregation_temporality: "AGGREGATION_TEMPORALITY_CUMULATIVE"
+    metrics_flush_interval: 15s
+
+  # Powers Grafana's Service Graph / Node Graph view: who calls whom, at
+  # what error rate and latency, computed purely from span parent/child
+  # relationships. Zero extra instrumentation needed in the apps.
+  servicegraph:
+    latency_histogram_buckets: [100ms, 250ms, 500ms, 1s, 2s, 5s, 10s]
+    dimensions: [http.method, http.status_code]
+    store:
+      ttl: 2s
+      max_items: 10000
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+  # Loki's native OTLP ingestion endpoint (Loki >= 3.0). The exporter
+  # appends `/v1/logs` itself — do NOT include it in the endpoint below,
+  # or you'll hit a `.../otlp/v1/logs/v1/logs` 404 (a very common mistake).
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    resource_to_telemetry_conversion:
+      enabled: true
+    enable_open_metrics: true
+
+  debug:
+    verbosity: basic
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  pprof:
+    endpoint: 0.0.0.0:1777
+  zpages:
+    endpoint: 0.0.0.0:55679
+
+service:
+  extensions: [health_check, pprof, zpages]
+
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      address: 0.0.0.0:8888
+
+  pipelines:
+    # Full-fidelity stream -> tail sampling -> long-term trace storage.
+    traces/sampling:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/redact, resource, tail_sampling, batch]
+      exporters: [otlp/tempo]
+
+    # Independent copy of the SAME incoming stream (receivers fan out to
+    # every pipeline that declares them), used only to compute accurate
+    # RED metrics and the service graph from 100% of spans, unsampled.
+    traces/metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/redact, resource, batch]
+      exporters: [spanmetrics, servicegraph]
+
+    metrics/spanmetrics:
+      receivers: [spanmetrics]
+      processors: [batch]
+      exporters: [prometheus]
+
+    metrics/service-graph:
+      receivers: [servicegraph]
+      processors: [batch]
+      exporters: [prometheus]
+
+    # Business/application-level metrics emitted directly by services via
+    # the OTel Metrics SDK (checkout attempts, cache hit ratio, etc.) —
+    # things that cannot be derived from spans alone.
+    metrics/app:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [prometheus]
+
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/redact, resource, batch]
+      exporters: [otlphttp/loki]

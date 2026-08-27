@@ -1,0 +1,70 @@
+# =============================================================================
+# Unit tests for Prometheus alerting rules — run with:
+#   promtool test rules tests/prometheus/alerting-rules.test.yml
+# (also wired into .github/workflows/ci.yml)
+# =============================================================================
+rule_files:
+  - ../../platform/prometheus/rules/recording-rules.yml
+  - ../../platform/prometheus/rules/alerting-rules.yml
+  - ../../platform/prometheus/rules/slo-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---------------------------------------------------------------------
+  # HighErrorRate: healthy traffic for the first 10m, then error ratio
+  # jumps well above the 5% threshold and stays there.
+  # ---------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_OK"}'
+        values: "0+10x120"
+      - series: 'traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_ERROR"}'
+        values: "0+0x10 0+15x110"
+
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+      - eval_time: 25m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service_name: api-gateway
+            exp_annotations:
+              summary: "api-gateway error ratio above 5%"
+              description: "api-gateway has errored on 60% of requests over the last 5 minutes."
+              runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/high-error-rate.md"
+              dashboard_url: "http://localhost:3000/d/service-red-method/service-red-method?var-service=api-gateway"
+
+  # ---------------------------------------------------------------------
+  # SLOErrorBudgetBurnFast: sustained ~100% error rate must trip the fast
+  # burn alert (14.4x the 0.1% budget) once both the 5m AND 1h windows
+  # have enough history and are both burning hot.
+  # ---------------------------------------------------------------------
+  - interval: 1m
+    input_series:
+      - series: 'traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_OK"}'
+        values: "0+1x400"
+      - series: 'traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_ERROR"}'
+        values: "0+50x400"
+
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: SLOErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: api-gateway
+              slo: availability
+            exp_annotations:
+              summary: "api-gateway is fast-burning its error budget"
+              description: >
+                api-gateway has been burning its 30-day error budget at 14.4x the
+                sustainable rate for over 2 minutes (confirmed on both the 5m and
+                1h windows). Left unaddressed, the entire monthly budget is gone
+                in about 2 days.
+              runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/high-error-rate.md"
+              dashboard_url: "http://localhost:3000/d/slo-overview/slo-overview"

@@ -1,0 +1,103 @@
+# =============================================================================
+# Symptom-based alerts
+# =============================================================================
+#
+# These answer "is something broken right now" — as opposed to the SLO
+# burn-rate alerts in slo-rules.yml, which answer "are we at risk of missing
+# our monthly promise to users". Every alert below carries a runbook_url and
+# (where relevant) a dashboard_url, per the platform's alert-quality bar:
+# no alert without an owner, an action, and a way to investigate it.
+# =============================================================================
+groups:
+  - name: symptom-based-alerts
+    rules:
+      - alert: ServiceUnreachable
+        expr: probe_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is unreachable"
+          description: "Blackbox probe against {{ $labels.instance }} has failed for over 1 minute."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/service-down.md"
+
+      - alert: HighErrorRate
+        expr: service:error_ratio:rate5m > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service_name }} error ratio above 5%"
+          description: "{{ $labels.service_name }} has errored on {{ $value | humanizePercentage }} of requests over the last 5 minutes."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/high-error-rate.md"
+          dashboard_url: "http://localhost:3000/d/service-red-method/service-red-method?var-service={{ $labels.service_name }}"
+
+      - alert: HighLatencyP95
+        expr: service:latency:p95:5m > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service_name }} P95 latency above 1s"
+          description: "P95 latency for {{ $labels.service_name }} is {{ $value | humanizeDuration }} (threshold: 1s)."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/postgres-slow-queries.md"
+          dashboard_url: "http://localhost:3000/d/service-red-method/service-red-method?var-service={{ $labels.service_name }}"
+
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "postgres_exporter cannot reach PostgreSQL — dependent services will start failing checkout requests."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/service-down.md"
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "redis_exporter cannot reach Redis — product-service falls back to Postgres per request."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/service-down.md"
+
+      - alert: HighInfrastructureCPU
+        expr: instance:cpu_utilization:ratio > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU utilization on {{ $labels.instance }}"
+          description: "CPU utilization on {{ $labels.instance }} has been above 85% for 10 minutes."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/service-down.md"
+
+      - alert: HighInfrastructureMemory
+        expr: instance:memory_utilization:ratio > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory utilization on {{ $labels.instance }}"
+          description: "Memory utilization on {{ $labels.instance }} has been above 90% for 10 minutes — watch for OOM kills."
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/service-down.md"
+
+      - alert: OTelCollectorRefusingData
+        expr: >
+          increase(otelcol_processor_refused_spans_total[5m]) > 0
+          or increase(otelcol_processor_refused_metric_points_total[5m]) > 0
+          or increase(otelcol_processor_refused_log_records_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: otel-collector
+        annotations:
+          summary: "OTel Collector is refusing telemetry"
+          description: >
+            The Collector's memory_limiter processor has started refusing
+            data on {{ $labels.instance }} — the pipeline is under memory
+            pressure and telemetry is being silently dropped. Verify the
+            exact metric name against your Collector version's own
+            /metrics (self-monitoring) output if this alert misfires.
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/service-down.md"

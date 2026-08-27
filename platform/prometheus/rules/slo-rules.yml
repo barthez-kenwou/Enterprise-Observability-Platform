@@ -1,0 +1,94 @@
+# =============================================================================
+# SLO rules — multi-window, multi-burn-rate alerting (Google SRE workbook)
+# =============================================================================
+#
+# SLO: api-gateway serves 99.9% of requests successfully over a rolling
+# 30-day window -> an error budget of 0.1% (≈ 43 minutes of full downtime
+# equivalent per month).
+#
+# Why two windows per alert, not one? A single long window (e.g. "error
+# ratio over 1h > 0.1%") is slow to fire and slow to clear. A single short
+# window (e.g. "error ratio over 5m > 0.1%") is noisy — it pages you for
+# blips that self-resolve. The standard fix (used verbatim here) is to
+# require BOTH a short window and a longer window to be burning the budget
+# before paging: it reacts fast to real incidents and ignores noise.
+#
+#   - Fast burn (page):   14.4x burn rate sustained over 1h AND 5m
+#                          -> exhausts the 30-day budget in ~2 days if kept up
+#   - Slow burn (ticket):  6x  burn rate sustained over 6h AND 30m
+#                          -> exhausts the 30-day budget in ~5 days if kept up
+#
+# This complements — it does not replace — the simpler symptom-based alerts
+# in alerting-rules.yml. Burn-rate alerts answer "are we at risk of breaking
+# our promise to users this month", symptom alerts answer "is something
+# broken right now".
+# =============================================================================
+groups:
+  - name: slo.api-gateway.recording-rules
+    interval: 30s
+    rules:
+      - record: slo:api_gateway_errors:ratio_rate5m
+        expr: >
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_ERROR"}[5m]))
+          /
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway"}[5m]))
+
+      - record: slo:api_gateway_errors:ratio_rate30m
+        expr: >
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_ERROR"}[30m]))
+          /
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway"}[30m]))
+
+      - record: slo:api_gateway_errors:ratio_rate1h
+        expr: >
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_ERROR"}[1h]))
+          /
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway"}[1h]))
+
+      - record: slo:api_gateway_errors:ratio_rate6h
+        expr: >
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway", status_code="STATUS_CODE_ERROR"}[6h]))
+          /
+          sum(rate(traces_spanmetrics_calls_total{service_name="api-gateway"}[6h]))
+
+  - name: slo.api-gateway.burn-rate-alerts
+    rules:
+      - alert: SLOErrorBudgetBurnFast
+        expr: >
+          (slo:api_gateway_errors:ratio_rate5m > (14.4 * 0.001))
+          and
+          (slo:api_gateway_errors:ratio_rate1h > (14.4 * 0.001))
+        for: 2m
+        labels:
+          severity: critical
+          service: api-gateway
+          slo: availability
+        annotations:
+          summary: "api-gateway is fast-burning its error budget"
+          description: >
+            api-gateway has been burning its 30-day error budget at 14.4x the
+            sustainable rate for over 2 minutes (confirmed on both the 5m and
+            1h windows). Left unaddressed, the entire monthly budget is gone
+            in about 2 days.
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/high-error-rate.md"
+          dashboard_url: "http://localhost:3000/d/slo-overview/slo-overview"
+
+      - alert: SLOErrorBudgetBurnSlow
+        expr: >
+          (slo:api_gateway_errors:ratio_rate30m > (6 * 0.001))
+          and
+          (slo:api_gateway_errors:ratio_rate6h > (6 * 0.001))
+        for: 15m
+        labels:
+          severity: warning
+          service: api-gateway
+          slo: availability
+        annotations:
+          summary: "api-gateway is slow-burning its error budget"
+          description: >
+            api-gateway has been burning its 30-day error budget at 6x the
+            sustainable rate for over 15 minutes (confirmed on both the 30m
+            and 6h windows). Not urgent enough to page, but worth a ticket
+            before it escalates.
+          runbook_url: "https://github.com/YOUR_ORG/YOUR_REPO/blob/main/docs/runbooks/high-error-rate.md"
+          dashboard_url: "http://localhost:3000/d/slo-overview/slo-overview"

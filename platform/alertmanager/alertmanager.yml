@@ -1,0 +1,61 @@
+# =============================================================================
+# Alertmanager — routing, grouping, deduplication, inhibition
+# =============================================================================
+#
+# Notification channels below are left as documented placeholders (Slack
+# webhook via env var). Wire up a real receiver before relying on this in
+# anger — an alerting pipeline nobody gets paged by is worse than no
+# alerting pipeline, because it creates false confidence.
+#
+# Routing logic:
+#   - critical  -> pages fast, repeats hourly until resolved
+#   - warning   -> tickets, repeats every 4h
+#   - inhibit_rules: if a service is already critical, don't also notify
+#     for a warning on the *same* alertname/service — you already know.
+# =============================================================================
+
+global:
+  resolve_timeout: 5m
+  # slack_api_url: "${SLACK_WEBHOOK_URL}"   # set in .env, see .env.example
+
+route:
+  receiver: default
+  group_by: [alertname, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: critical
+      group_wait: 10s
+      repeat_interval: 1h
+      continue: false
+    - matchers:
+        - severity="warning"
+      receiver: warning
+      repeat_interval: 4h
+      continue: false
+
+# Each receiver below is intentionally empty (falls back to no-op) until you
+# uncomment and point it at a real channel — see the commented examples:
+#
+#   receivers:
+#     - name: critical
+#       slack_configs:
+#         - channel: "#incidents"
+#           send_resolved: true
+#           title: '{{ .CommonAnnotations.summary }}'
+#           text: '{{ .CommonAnnotations.description }}'
+#
+receivers:
+  - name: default
+  - name: critical
+  - name: warning
+
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: [alertname, service]

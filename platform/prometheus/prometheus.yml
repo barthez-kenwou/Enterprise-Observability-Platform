@@ -1,0 +1,89 @@
+# =============================================================================
+# Prometheus — Metrics storage & query layer
+# =============================================================================
+#
+# Prometheus never scrapes application code directly. Every metric it sees
+# either came out of the OTel Collector's `prometheus` exporter (port 8889 —
+# this covers both the spanmetrics-derived RED metrics AND app-level OTLP
+# metrics) or from a small infrastructure exporter (Postgres, Redis, Node,
+# cAdvisor, Blackbox). See platform/otel-collector/otel-collector-config.yaml
+# for why applications never talk to Prometheus directly.
+#
+# `--enable-feature=exemplar-storage` (set on the container command in
+# docker-compose.yml) is what allows Prometheus to actually retain the
+# exemplars the Collector attaches to the spanmetrics duration histogram —
+# without it, exemplars are silently dropped even if scraped correctly.
+# =============================================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    platform: enterprise-observability-platform
+    environment: lab
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # Prometheus scraping itself.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # RED metrics (spanmetrics + service graph) and app-level business
+  # metrics, all exposed by the Collector's `prometheus` exporter.
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8889"]
+
+  # The Collector's own internal health/self-monitoring metrics (queue
+  # sizes, dropped spans, memory limiter refusals, etc.) — this is how you
+  # find out the pipeline itself is unhealthy, not just the apps behind it.
+  - job_name: otel-collector-internal
+    static_configs:
+      - targets: ["otel-collector:8888"]
+
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  - job_name: redis-exporter
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  # Synthetic / blackbox probing of the public-facing health endpoints —
+  # this is what tells us a service is down even if it stops emitting any
+  # telemetry at all (the worst kind of outage: the silent one).
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://api-gateway:3000/healthz
+          - http://product-service:8000/healthz
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

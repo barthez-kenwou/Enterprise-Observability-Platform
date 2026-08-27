@@ -1,0 +1,6 @@
+# Default owner for everything not covered below.
+*                           @YOUR_GITHUB_HANDLE
+
+# Platform config changes should always get a platform-eyes review.
+/platform/                  @YOUR_GITHUB_HANDLE
+/platform/prometheus/rules/ @YOUR_GITHUB_HANDLE

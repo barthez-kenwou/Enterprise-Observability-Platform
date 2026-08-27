@@ -1,0 +1,51 @@
+# =============================================================================
+# Tempo — Distributed trace storage & query layer
+# =============================================================================
+#
+# Tempo itself ALSO ships a metrics-generator that can derive RED metrics
+# and a service graph from the traces it ingests — deliberately NOT enabled
+# here. We already compute those metrics upstream, in the OTel Collector's
+# `spanmetrics`/`servicegraph` connectors, from the full pre-sampling span
+# stream (see platform/otel-collector/otel-collector-config.yaml). Since
+# Tempo only ever receives the tail-sampled subset of traces, letting it
+# ALSO generate metrics would silently under-count request rate and skew
+# latency percentiles — the exact bug this architecture is designed to
+# avoid. One source of truth for RED metrics, computed before sampling.
+#
+# Local disk storage below is correct for a single-node lab; swap
+# `storage.trace.backend` for `s3`/`gcs`/`azure` when this graduates off a
+# laptop (see /docs/roadmap.md, Phase 2).
+# =============================================================================
+
+server:
+  http_listen_port: 3200
+  log_level: info
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: 48h
+
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/traces
+    wal:
+      path: /var/tempo/wal
+
+overrides:
+  defaults:
+    ingestion:
+      max_traces_per_user: 100000

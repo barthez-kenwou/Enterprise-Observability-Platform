@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-yaml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yamllint
+      - run: yamllint -c .yamllint.yml platform/
+
+  validate-dashboards-json:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate every Grafana dashboard is well-formed JSON
+        run: |
+          for f in platform/grafana/provisioning/dashboards/json/*.json; do
+            python3 -c "import json,sys; json.load(open('$f'))" || { echo "FAIL $f"; exit 1; }
+            echo "OK $f"
+          done
+
+  validate-prometheus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download promtool
+        run: |
+          curl -sL -o prometheus.tar.gz \
+            "https://github.com/prometheus/prometheus/releases/download/v3.0.1/prometheus-3.0.1.linux-amd64.tar.gz"
+          tar xzf prometheus.tar.gz
+          echo "$PWD/prometheus-3.0.1.linux-amd64" >> "$GITHUB_PATH"
+      - run: promtool check config platform/prometheus/prometheus.yml
+      - run: promtool check rules platform/prometheus/rules/*.yml
+      - run: promtool test rules tests/prometheus/alerting-rules.test.yml
+
+  validate-alertmanager:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download amtool
+        run: |
+          curl -sL -o alertmanager.tar.gz \
+            "https://github.com/prometheus/alertmanager/releases/download/v0.27.0/alertmanager-0.27.0.linux-amd64.tar.gz"
+          tar xzf alertmanager.tar.gz
+          echo "$PWD/alertmanager-0.27.0.linux-amd64" >> "$GITHUB_PATH"
+      - run: amtool check-config platform/alertmanager/alertmanager.yml
+
+  validate-otel-collector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download otelcol-contrib
+        run: |
+          curl -sL -o otelcol-contrib.tar.gz \
+            "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.112.0/otelcol-contrib_0.112.0_linux_amd64.tar.gz"
+          mkdir otelcol-contrib && tar xzf otelcol-contrib.tar.gz -C otelcol-contrib
+      - run: ./otelcol-contrib/otelcol-contrib validate --config=platform/otel-collector/otel-collector-config.yaml
+
+  validate-loki-tempo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Loki + Tempo
+        run: |
+          curl -sL -o loki.zip "https://github.com/grafana/loki/releases/download/v3.2.1/loki-linux-amd64.zip"
+          unzip -q loki.zip && chmod +x loki-linux-amd64
+          curl -sL -o tempo.tar.gz "https://github.com/grafana/tempo/releases/download/v2.6.1/tempo_2.6.1_linux_amd64.tar.gz"
+          tar xzf tempo.tar.gz && chmod +x tempo
+      - name: Verify Loki config
+        run: ./loki-linux-amd64 -config.file=platform/loki/loki-config.yaml -verify-config
+      - name: Verify Tempo config
+        run: |
+          mkdir -p /tmp/tempo-traces /tmp/tempo-wal
+          sed 's|/var/tempo|/tmp/tempo|g' platform/tempo/tempo.yaml > /tmp/tempo-ci.yaml
+          ./tempo -config.file=/tmp/tempo-ci.yaml -config.verify=true
+
+  test-api-gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/api-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: npm test
+
+  test-product-service:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - working-directory: services/product-service
+        run: pip install -r requirements.txt httpx pytest
+      - env:
+          OTEL_SDK_DISABLED: "true"
+        run: python -m pytest tests/services/product-service -v

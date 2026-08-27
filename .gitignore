@@ -1,0 +1,30 @@
+# Environment
+.env
+
+# Node
+node_modules/
+dist/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Docker / data volumes (bind-mounted for local dev, if ever used)
+platform/**/data/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local validation tool cache (scripts/validate-configs.sh)
+.tools/
